@@ -32,10 +32,16 @@ async def send_followup(lead_id: str, draft_id: str):
         raise HTTPException(status_code=404, detail="Draft not found.")
     if draft.get("status") != "approved":
         raise HTTPException(status_code=403, detail="Approve the draft before sending. Nothing was sent.")
+    lead = store.get_lead(lead_id) or {}
+    if store.is_suppressed(lead.get("phone"), lead.get("email")):
+        raise HTTPException(status_code=403, detail="This contact is suppressed (STOP). Nothing was sent.")
     if not outbound_send_enabled():
         raise HTTPException(status_code=403, detail="Sending is off. Approving a draft does not send it.")
-    lead = store.get_lead(lead_id) or {}
-    decision = contact_decision(channel="sms", consents=store.consents_for(lead))
+    decision = contact_decision(
+        channel="sms",
+        consents=store.consents_for(lead),
+        suppressed=store.is_suppressed(lead.get("phone"), lead.get("email")),
+    )
     if not decision.allowed:
         raise HTTPException(status_code=403, detail=decision.reason)
     raise HTTPException(status_code=403, detail="No message was sent. Copy the approved draft and send it yourself.")

@@ -12,6 +12,7 @@ import GetQuote from "./pages/GetQuote";
 import Login from "./pages/Login";
 import Callbacks from "./pages/Callbacks";
 import Metrics from "./pages/Metrics";
+import Addons from "./pages/Addons";
 import { getToken } from "./api";
 
 export default function App() {
@@ -42,6 +43,7 @@ export default function App() {
                   <Route path="/leadscout" element={<LeadScout />} />
                   <Route path="/callbacks" element={<Callbacks />} />
                   <Route path="/metrics" element={<Metrics />} />
+                  <Route path="/addons" element={<Addons />} />
                 </Routes>
               </>
             ) : (

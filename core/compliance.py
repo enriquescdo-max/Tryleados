@@ -58,8 +58,35 @@ def _has_callback_consent(consents: list[dict] | None) -> bool:
     return False
 
 
-def contact_decision(*, channel: str, consents: list[dict] | None = None) -> ContactDecision:
+TEXT_CONSENT_CHANNELS = {"sms", "marketing_sms", "whatsapp", "text"}
+
+
+def has_written_text_consent(consents: list[dict] | None) -> bool:
+    """Prior express written consent that covers a text. Verbal callback consent does not."""
+    return _has_written(consents, TEXT_CONSENT_CHANNELS)
+
+
+def draft_allowed(*, consents: list[dict] | None = None, suppressed: bool = False) -> ContactDecision:
+    """Whether a client-facing draft may be queued. A draft is never a send."""
+    if suppressed:
+        return ContactDecision(False, "This contact is suppressed (STOP). No draft was created.")
+    if not has_written_text_consent(consents):
+        return ContactDecision(
+            False,
+            "Prior express written consent is required. No draft was created.",
+        )
+    return ContactDecision(True, "Draft only. Nothing is sent.")
+
+
+def contact_decision(
+    *,
+    channel: str,
+    consents: list[dict] | None = None,
+    suppressed: bool = False,
+) -> ContactDecision:
     """Decide whether this process may contact someone. Default is no."""
+    if suppressed:
+        return ContactDecision(False, "This contact is suppressed (STOP). Nothing was sent.")
     if channel == "ai_call":
         if not ai_outbound_enabled():
             return ContactDecision(

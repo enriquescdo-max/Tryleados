@@ -115,6 +115,9 @@ async def update_status(lead_id: str, status: str, agent_notes: str = None, quot
         update_data = {"status": status}
         if agent_notes: update_data["agent_notes"] = agent_notes
         if quoted_premium: update_data["quoted_premium"] = quoted_premium
+        if status == "quoted":
+            update_data["quoted_at"] = datetime.utcnow().isoformat()
+        # A status change never binds coverage and never sends a message.
         db.table("leads").update(update_data).eq("id", lead_id).execute()
         return {"success": True}
     except Exception as e:
