@@ -37,10 +37,34 @@ def parse_time(value):
     if not value:
         return None
     text = str(value).replace("Z", "+00:00")
-    parsed = datetime.fromisoformat(text)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed
+
+
+def phone_digits(value: str | None) -> str:
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())
+    if len(digits) == 11 and digits.startswith("1"):
+        return digits[1:]
+    return digits
+
+
+def normalize_phone(value: str | None) -> str:
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())
+    if len(digits) == 11 and digits.startswith("1"):
+        return "+" + digits
+    if len(digits) == 10:
+        return "+1" + digits
+    if digits:
+        return "+" + digits
+    return (value or "").strip()
+
+
+ADDON_NAMES = ("meetings", "company_brain", "whatsapp", "reactivation", "reviews")
 
 
 def out_of_texas(zip_code: str | None) -> bool:
@@ -89,12 +113,22 @@ class MemoryStore:
         self.consents: list[dict] = []
         self.drafts: list[dict] = []
         self.calls: list[dict] = []
+        self.addon_flags = {name: False for name in ADDON_NAMES}
+        self.meetings: dict[str, dict] = {}
+        self.documents: list[dict] = []
+        self.suppressions: list[dict] = []
+        self.whatsapp_messages: list[dict] = []
 
     def reset(self):
         self.leads.clear()
         self.consents.clear()
         self.drafts.clear()
         self.calls.clear()
+        self.addon_flags = {name: False for name in ADDON_NAMES}
+        self.meetings.clear()
+        self.documents.clear()
+        self.suppressions.clear()
+        self.whatsapp_messages.clear()
 
     def list_leads(self) -> list[dict]:
         rows = list(self.leads.values())
@@ -221,18 +255,29 @@ class MemoryStore:
         lead["status"] = "contacted"
         return lead
 
-    def save_draft(self, lead_id: str) -> dict | None:
-        lead = self.leads.get(lead_id)
+    def save_draft(
+        self,
+        lead_id: str,
+        *,
+        body: str | None = None,
+        kind: str = "followup",
+        channel: str = "sms",
+    ) -> dict | None:
+        lead = self.get_lead(lead_id)
         if not lead:
             return None
         draft = {
             "id": str(uuid.uuid4()),
             "lead_id": lead_id,
-            "body": draft_followup_text(lead),
+            "body": body if body is not None else draft_followup_text(lead),
+            "kind": kind,
+            "channel": channel,
             "status": "draft",
             "approved_at": None,
+            "discarded_at": None,
             "created_at": utcnow().isoformat(),
             "sent": False,
+            "auto_send": False,
         }
         self.drafts.append(draft)
         return draft
@@ -243,9 +288,12 @@ class MemoryStore:
     def approve_draft(self, lead_id: str, draft_id: str, *, now: datetime | None = None) -> dict | None:
         for draft in self.drafts:
             if draft["id"] == draft_id and draft["lead_id"] == lead_id:
+                if draft.get("status") == "discarded":
+                    return None
                 draft["status"] = "approved"
                 draft["approved_at"] = (now or utcnow()).isoformat()
                 draft["sent"] = False
+                draft["auto_send"] = False
                 return draft
         return None
 
@@ -254,6 +302,147 @@ class MemoryStore:
             if draft["id"] == draft_id and draft["lead_id"] == lead_id:
                 return draft
         return None
+
+    def get_draft_by_id(self, draft_id: str) -> dict | None:
+        for draft in self.drafts:
+            if draft["id"] == draft_id:
+                return draft
+        return None
+
+    def list_drafts(self, status: str | None = None) -> list[dict]:
+        rows = list(self.drafts)
+        if status:
+            rows = [row for row in rows if row.get("status") == status]
+        rows.sort(key=lambda row: row.get("created_at") or "", reverse=True)
+        for row in rows:
+            row["sent"] = False
+            row["auto_send"] = False
+        return rows
+
+    def discard_draft(self, draft_id: str, *, now: datetime | None = None) -> dict | None:
+        draft = self.get_draft_by_id(draft_id)
+        if not draft or draft.get("status") == "discarded":
+            return None
+        draft["status"] = "discarded"
+        draft["discarded_at"] = (now or utcnow()).isoformat()
+        draft["sent"] = False
+        draft["auto_send"] = False
+        return draft
+
+    def get_addon_enabled(self, name: str) -> bool:
+        return bool(self.addon_flags.get(name, False))
+
+    def set_addon_enabled(self, name: str, enabled: bool) -> bool:
+        self.addon_flags[name] = bool(enabled)
+        return self.addon_flags[name]
+
+    def is_suppressed(self, phone: str | None = None, email: str | None = None) -> bool:
+        digits = phone_digits(phone)
+        mail = (email or "").strip().lower()
+        for row in self.suppressions:
+            if digits and row.get("phone") == digits:
+                return True
+            if mail and row.get("email") == mail:
+                return True
+        return False
+
+    def add_suppression(self, phone: str | None, reason: str, email: str | None = None) -> dict:
+        digits = phone_digits(phone)
+        mail = (email or "").strip().lower()
+        if digits or mail:
+            if self.is_suppressed(digits, mail):
+                return {"phone": digits, "email": mail, "reason": reason, "already": True}
+        row = {
+            "id": str(uuid.uuid4()),
+            "phone": digits,
+            "email": mail,
+            "reason": reason or "stop",
+            "created_at": utcnow().isoformat(),
+            "already": False,
+        }
+        self.suppressions.append(row)
+        return row
+
+    def create_meeting(self, lead_id: str, scheduled_at: str, notes: str = "") -> dict:
+        meeting = {
+            "id": str(uuid.uuid4()),
+            "lead_id": lead_id,
+            "scheduled_at": scheduled_at,
+            "status": "scheduled",
+            "notes": notes or "",
+            "created_at": utcnow().isoformat(),
+        }
+        self.meetings[meeting["id"]] = meeting
+        return meeting
+
+    def get_meeting(self, meeting_id: str) -> dict | None:
+        return self.meetings.get(meeting_id)
+
+    def list_meetings(self) -> list[dict]:
+        rows = list(self.meetings.values())
+        rows.sort(key=lambda row: row.get("scheduled_at") or "", reverse=True)
+        return rows
+
+    def mark_meeting_status(self, meeting_id: str, status: str) -> dict | None:
+        meeting = self.get_meeting(meeting_id)
+        if not meeting:
+            return None
+        if status not in {"scheduled", "no_show", "completed", "cancelled"}:
+            return None
+        meeting["status"] = status
+        self.meetings[meeting_id] = meeting
+        return meeting
+
+    def add_document(self, title: str, body: str) -> dict:
+        document = {
+            "id": str(uuid.uuid4()),
+            "title": title,
+            "body": body,
+            "uploaded_at": utcnow().isoformat(),
+        }
+        self.documents.append(document)
+        return document
+
+    def list_documents(self) -> list[dict]:
+        return list(self.documents)
+
+    def whatsapp_seen(self, message_id: str | None) -> bool:
+        if not message_id:
+            return False
+        return any(row.get("message_id") == message_id for row in self.whatsapp_messages)
+
+    def remember_whatsapp(
+        self,
+        message_id: str | None,
+        from_phone: str,
+        body: str,
+        lead_id: str | None = None,
+    ) -> dict | None:
+        if self.whatsapp_seen(message_id):
+            return None
+        row = {
+            "id": str(uuid.uuid4()),
+            "message_id": message_id,
+            "from_phone": from_phone,
+            "body": body,
+            "lead_id": lead_id,
+            "received_at": utcnow().isoformat(),
+        }
+        self.whatsapp_messages.append(row)
+        return row
+
+    def record_bound(self, lead_id: str, *, now: datetime | None = None) -> dict | None:
+        """Record that the owner already bound coverage. This does not bind anything."""
+        lead = self.get_lead(lead_id)
+        if not lead:
+            return None
+        now = now or utcnow()
+        lead["bound_at"] = now.isoformat()
+        lead["bound_by"] = "owner"
+        lead["coverage_bound_by_system"] = False
+        lead["status"] = "bound"
+        self.leads[lead["id"]] = lead
+        return lead
 
     def mark_sla_alerted(self, lead_id: str, *, now: datetime | None = None):
         lead = self.leads.get(lead_id)

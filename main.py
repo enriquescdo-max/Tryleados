@@ -106,6 +106,15 @@ except Exception as e:
     log.warning(f"vapi_webhook failed: {e}")
 
 try:
+    from routers.addons import router as addons_router
+    from routers.whatsapp import router as whatsapp_router
+    app.include_router(addons_router)
+    app.include_router(whatsapp_router)
+    log.info("section 8 add-ons loaded (flags default off)")
+except Exception as e:
+    log.warning(f"add-ons failed: {e}")
+
+try:
     from routers.content_engine_router import content_engine_router
     app.include_router(content_engine_router)
     log.info("content_engine loaded")

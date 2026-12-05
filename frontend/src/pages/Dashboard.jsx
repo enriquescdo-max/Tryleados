@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import { Link } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import toast, { Toaster } from "react-hot-toast";
 import { apiFetch } from "../api";
@@ -341,6 +342,10 @@ export default function Dashboard() {
         typeFilter={typeFilter}
         setTypeFilter={setTypeFilter}
       />
+      <div className="px-6 py-3 text-sm border-b border-gray-100">
+        <Link to="/addons" className="text-[#00A86B] font-medium">Add-ons</Link>
+        <span className="text-[#6B6B6B]"> — message drafts wait there for approval. Nothing is sent on its own.</span>
+      </div>
 
       <div className="px-6 py-4">
         {selected && <LeadWorkspace lead={selected} onClose={() => setSelected(null)} />}
